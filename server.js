@@ -1,6 +1,11 @@
+import dotenv from "dotenv";
+dotenv.config();
 import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
+import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
+
 
 const app = express();
 
@@ -9,18 +14,82 @@ app.use(cors({
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "user", "contact"]
 }));
+dotenv.config();
+
 app.use(express.json());
 
-const MONGO_URI = "mongodb+srv://mongodb:admin@cluster0.zs5mtep.mongodb.net/db";
+const MONGO_URI = process.env.MONGO_URI;
+
+if (!MONGO_URI) {
+  console.error("Missing MONGO_URI in environment");
+  process.exit(1);
+}
 
 mongoose
-  .connect(MONGO_URI)
+  .connect(process.env.MONGO_URI)
   .then(() => {
     console.log("MongoDB connected");
   })
   .catch((errorr) => {
     console.error("MongoDB connection error:", errorr);
   });
+
+const adminSchema = new mongoose.Schema({
+  email: { type: String, unique: true },
+  password: String,
+});
+
+const Admin = mongoose.model("Admin", adminSchema);
+
+app.post("/api/admin/login", async (req, res) => {
+  const { email, password } = req.body;
+
+  const admin = await Admin.findOne({ email });
+  if (!admin) {
+    return res.status(400).json({ message: "Invalid credentials" });
+  }
+
+  const isMatch = await bcrypt.compare(password, admin.password);
+  if (!isMatch) {
+    return res.status(400).json({ message: "Invalid credentials" });
+  }
+
+  const jwtSecret = process.env.JWT_SECRET;
+  if (!jwtSecret) return res.status(500).json({ message: "JWT secret not configured" });
+
+  const token = jwt.sign({ id: admin._id }, jwtSecret, { expiresIn: "1d" });
+
+  res.json({ token });
+});
+const verifyAdmin = async (req, res, next) => {
+  const authHeader = req.headers["authorization"];
+
+  if (!authHeader) {
+    return res.status(401).json({ message: "No token provided" });
+  }
+
+  const parts = authHeader.split(" ");
+  if (parts.length !== 2 || parts[0] !== "Bearer") {
+    return res.status(401).json({ message: "Malformed authorization header" });
+  }
+
+  const token = parts[1];
+  const jwtSecret = process.env.JWT_SECRET;
+  if (!jwtSecret) return res.status(500).json({ message: "JWT secret not configured" });
+
+  try {
+    const decoded = jwt.verify(token, jwtSecret);
+    if (!decoded || !decoded.id) return res.status(401).json({ message: "Invalid token" });
+
+    const admin = await Admin.findById(decoded.id).select("_id email");
+    if (!admin) return res.status(401).json({ message: "Admin not found" });
+
+    req.admin = admin;
+    next();
+  } catch (err) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
+};
 
 const contactSchema = new mongoose.Schema(
   {
@@ -85,7 +154,7 @@ app.get('/api/blogs/slug/:slug', async (req, res) => {
 });
 
 
-app.post("/api/blogs", async (req, res) => {
+app.post("/api/blogs", verifyAdmin, async (req, res) => {
   try {
     const blog = await Blog.create(req.body);
     res.json(blog);
@@ -93,7 +162,7 @@ app.post("/api/blogs", async (req, res) => {
     res.status(400).json({ message: "Slug must be unique" });
   }
 });
-app.put("/api/blogs/:id", async (req, res) => {
+app.put("/api/blogs/:id", verifyAdmin, async (req, res) => {
   const updated = await Blog.findByIdAndUpdate(
     req.params.id,
     req.body,
@@ -102,11 +171,11 @@ app.put("/api/blogs/:id", async (req, res) => {
 
   res.json(updated);
 });
-app.delete("/api/blogs/:id", async (req, res) => {
+app.delete("/api/blogs/:id", verifyAdmin, async (req, res) => {
   await Blog.findByIdAndDelete(req.params.id);
   res.json({ message: "Deleted successfully" });
 });
-app.patch("/api/blogs/:id/toggle", async (req, res) => {
+app.patch("/api/blogs/:id/toggle", verifyAdmin, async (req, res) => {
   const blog = await Blog.findById(req.params.id);
 
   if (!blog) {
@@ -159,7 +228,7 @@ const careerSchema = new mongoose.Schema(
 
 const Career = mongoose.model("Career", careerSchema);
 
-app.post("/api/careers", async (req, res) => {
+app.post("/api/careers", verifyAdmin, async (req, res) => {
   const career = await Career.create(req.body);
   res.json(career);
 });
@@ -167,7 +236,7 @@ app.get("/api/careers", async (req, res) => {
   const careers = await Career.find().sort({ createdAt: -1 });
   res.json(careers);
 });
-app.patch("/api/careers/:id/toggle", async (req, res) => {
+app.patch("/api/careers/:id/toggle", verifyAdmin, async (req, res) => {
   const career = await Career.findById(req.params.id);
 
   if (!career) {
@@ -179,7 +248,7 @@ app.patch("/api/careers/:id/toggle", async (req, res) => {
 
   res.json(career);
 });
-app.put("/api/careers/:id", async (req, res) => {
+app.put("/api/careers/:id", verifyAdmin, async (req, res) => {
   const updated = await Career.findByIdAndUpdate(
     req.params.id,
     req.body,
@@ -189,7 +258,7 @@ app.put("/api/careers/:id", async (req, res) => {
   res.json(updated);
 });
 
-app.delete("/api/careers/:id", async (req, res) => {
+app.delete("/api/careers/:id", verifyAdmin, async (req, res) => {
   await Career.findByIdAndDelete(req.params.id);
   res.json({ message: "Deleted successfully" });
 });
@@ -204,11 +273,10 @@ app.get("/api/contact/:key/:key2", (req, res) => {
   return res.status(200).json({ message: "Params done" });
 });
 
-app.get("/api/contacts", async (req, res) => {
+app.get("/api/contacts", verifyAdmin, async (req, res) => {
   const contacts = await Contact.find();
   res.json(contacts);
 });
-
 
 const PORT = 5000;
 app.listen(PORT, () => {
